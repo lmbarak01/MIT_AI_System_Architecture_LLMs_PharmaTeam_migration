@@ -55,6 +55,27 @@ Required values:
 .\.venv\Scripts\python.exe agent_sdk_workflow.py "Patient reports rash after taking GlucoStabil. Email: patient@example.com"
 ```
 
+## Conversation memory
+
+Single-message execution starts a new workflow run. To keep memory while adding more information in the same terminal, use interactive chat mode:
+
+```powershell
+.\.venv\Scripts\python.exe agent_sdk_workflow.py --chat
+```
+
+To persist the transcript across terminal sessions, add `--history-file`:
+
+```powershell
+.\.venv\Scripts\python.exe agent_sdk_workflow.py --chat --history-file history.json
+```
+
+You can also use `--history-file` in one-shot mode:
+
+```powershell
+.\.venv\Scripts\python.exe agent_sdk_workflow.py "Initial patient message" --history-file history.json
+.\.venv\Scripts\python.exe agent_sdk_workflow.py "Additional patient information" --history-file history.json
+```
+
 By default, the CLI asks for operator approval before HITL escalation. To force approval or rejection:
 
 ```powershell

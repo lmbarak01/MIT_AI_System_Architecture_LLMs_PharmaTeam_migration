@@ -909,6 +909,10 @@ def make_user_message(text: str) -> list[TResponseInputItem]:
     return [{"role": "user", "content": [{"type": "input_text", "text": text}]}]
 
 
+def make_assistant_message(text: str) -> TResponseInputItem:
+    return {"role": "assistant", "content": [{"type": "output_text", "text": text}]}
+
+
 def default_approval(message: str) -> bool:
     """Non-interactive approval fallback for code/API callers.
 
@@ -963,6 +967,33 @@ def jsonable(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: jsonable(item) for key, item in value.items()}
     return value
+
+
+def final_output_text(result: dict[str, Any]) -> str:
+    final_output = result.get("final_output", result)
+    if isinstance(final_output, str):
+        return final_output
+    return json.dumps(jsonable(final_output), ensure_ascii=False)
+
+
+def load_history(path: str | None) -> list[TResponseInputItem]:
+    if not path:
+        return []
+    history_path = Path(path)
+    if not history_path.exists():
+        return []
+    with open(history_path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    return data if isinstance(data, list) else []
+
+
+def save_history(path: str | None, history: list[TResponseInputItem]) -> None:
+    if not path:
+        return
+    history_path = Path(path)
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(history_path, "w", encoding="utf-8") as handle:
+        json.dump(jsonable(history), handle, ensure_ascii=False, indent=2)
 
 # ---------------- End Workflow data models and helpers section ----------------
 
@@ -1019,6 +1050,7 @@ async def run_workflow(
     workflow_input: WorkflowInput,
     *,
     approve_human_escalation: ApprovalCallback | None = None,
+    conversation_history: list[TResponseInputItem] | None = None,
 ) -> dict[str, Any]:
     """Execute the migrated Agent Builder graph as plain Python.
 
@@ -1028,7 +1060,7 @@ async def run_workflow(
     """
     approval = approve_human_escalation or default_approval
     workflow = workflow_input.model_dump()
-    history = make_user_message(workflow["input_as_text"])
+    history = [*(conversation_history or []), *make_user_message(workflow["input_as_text"])]
     steps: list[WorkflowStep] = []
 
     with trace("Pharmacovigilance Multi-Agent System"):
@@ -1135,6 +1167,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the migrated pharmacovigilance Agents SDK workflow.")
     parser.add_argument("message", nargs="?", help="Patient/customer message to process.")
     parser.add_argument("--file", help="Read the input message from a UTF-8 text file.")
+    parser.add_argument("--chat", action="store_true", help="Run an interactive terminal chat that keeps memory.")
+    parser.add_argument("--history-file", help="Persist chat memory to a JSON transcript file.")
     approval_mode = parser.add_mutually_exclusive_group()
     approval_mode.add_argument(
         "--auto-approve",
@@ -1158,17 +1192,54 @@ def read_cli_message(args: argparse.Namespace) -> str:
     return input("Patient/customer message: ").strip()
 
 
+async def run_one_shot(args: argparse.Namespace, approval_callback: ApprovalCallback) -> None:
+    message = read_cli_message(args)
+    history = load_history(args.history_file)
+    result = await run_workflow(
+        WorkflowInput(input_as_text=message),
+        approve_human_escalation=approval_callback,
+        conversation_history=history,
+    )
+    history.extend(make_user_message(message))
+    history.append(make_assistant_message(final_output_text(result)))
+    save_history(args.history_file, history)
+    print(json.dumps(jsonable(result), ensure_ascii=False, indent=2))
+
+
+async def run_chat(args: argparse.Namespace, approval_callback: ApprovalCallback) -> None:
+    history = load_history(args.history_file)
+    print("Interactive workflow chat. Type 'exit' or 'quit' to end.")
+    while True:
+        message = input("\nPatient/customer message: ").strip()
+        if message.lower() in {"exit", "quit"}:
+            save_history(args.history_file, history)
+            return
+        if not message:
+            continue
+        result = await run_workflow(
+            WorkflowInput(input_as_text=message),
+            approve_human_escalation=approval_callback,
+            conversation_history=history,
+        )
+        assistant_text = final_output_text(result)
+        history.extend(make_user_message(message))
+        history.append(make_assistant_message(assistant_text))
+        save_history(args.history_file, history)
+        print(json.dumps(jsonable(result), ensure_ascii=False, indent=2))
+
+
 async def main() -> None:
     args = parse_args()
-    message = read_cli_message(args)
     if args.auto_approve:
         approval_callback = lambda _message: True
     elif args.no_auto_approve:
         approval_callback = lambda _message: False
     else:
         approval_callback = interactive_approval
-    result = await run_workflow(WorkflowInput(input_as_text=message), approve_human_escalation=approval_callback)
-    print(json.dumps(jsonable(result), ensure_ascii=False, indent=2))
+    if args.chat:
+        await run_chat(args, approval_callback)
+    else:
+        await run_one_shot(args, approval_callback)
 
 
 if __name__ == "__main__":
